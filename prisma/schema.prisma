@@ -1,0 +1,299 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/**
+ * User Model
+ * Represents a user in the In the Hood platform
+ * Includes profile information, authentication, and social connections
+ */
+model User {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  password          String
+  username          String    @unique
+  fullName          String?
+  profilePhoto      String?
+  isVerified        Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // Relations
+  posts             Post[]
+  comments          Comment[]
+  bids              Bid[]
+  auctions          Auction[]
+  followers         User[]    @relation("UserFollows")
+  following         User[]    @relation("UserFollows")
+  likedPosts        Post[]    @relation("UserLikes")
+  bookmarkedPosts   Post[]    @relation("UserBookmarks")
+  
+  // Payment relations
+  buyerPayments     Payment[] @relation("BuyerPayments")
+  sellerPayments    Payment[] @relation("SellerPayments")
+  disputes          PaymentDispute[]
+}
+
+/**
+ * Neighborhood Model
+ * Represents a geographic neighborhood in the platform
+ * Contains location data and color coding for UI
+ */
+model Neighborhood {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  color       String    // Hex color code for UI display
+  centerLat   Float
+  centerLng   Float
+  boundsLatLng String?   // Comma-separated lat/lng pairs for polygon bounds
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  posts       Post[]
+  auctions    Auction[]
+  projects    CommunityProject[]
+}
+
+/**
+ * Post Model
+ * Represents a community post/feed item
+ * Supports text content, likes, comments, and bookmarks
+ */
+model Post {
+  id          String    @id @default(cuid())
+  content     String
+  authorId    String
+  author      User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  neighborhoodId String
+  neighborhood Neighborhood @relation(fields: [neighborhoodId], references: [id])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  comments    Comment[]
+  likedBy     User[]    @relation("UserLikes")
+  bookmarkedBy User[]   @relation("UserBookmarks")
+}
+
+/**
+ * Comment Model
+ * Represents a comment on a post
+ * Supports nested discussions in the community feed
+ */
+model Comment {
+  id        String    @id @default(cuid())
+  content   String
+  authorId  String
+  author    User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  postId    String
+  post      Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+/**
+ * Auction Model
+ * Represents an item listing for auction
+ * Tracks bidding, seller info, and auction timeline
+ */
+model Auction {
+  id            String    @id @default(cuid())
+  title         String
+  description   String?
+  itemImage     String?
+  startingPrice Decimal   @db.Decimal(10, 2)
+  currentBid    Decimal   @db.Decimal(10, 2)
+  endsAt        DateTime
+  sellerId      String
+  seller        User      @relation(fields: [sellerId], references: [id])
+  neighborhoodId String
+  neighborhood  Neighborhood @relation(fields: [neighborhoodId], references: [id])
+  status        String    @default("active") // active, ended, sold
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  bids          Bid[]
+  payment       Payment?  // One-to-one relationship with payment
+}
+
+/**
+ * Bid Model
+ * Represents a bid placed on an auction item
+ * Tracks bidder, amount, and timestamp
+ */
+model Bid {
+  id          String    @id @default(cuid())
+  auctionId   String
+  auction     Auction   @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  bidderId    String
+  bidder      User      @relation(fields: [bidderId], references: [id])
+  bidAmount   Decimal   @db.Decimal(10, 2)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([auctionId])
+  @@index([bidderId])
+}
+
+/**
+ * Payment Model
+ * Represents a post-auction payment transaction
+ * Tracks buyer, seller, amount, fees, and payment status
+ * 
+ * Payment Flow:
+ * 1. Auction ends → Payment created with status "pending"
+ * 2. Invoice generated and sent to buyer
+ * 3. Buyer pays → status changes to "paid"
+ * 4. Platform fee calculated and deducted
+ * 5. Seller receives net amount (bid - platform fee)
+ * 6. Payment marked as "completed"
+ */
+model Payment {
+  id                  String    @id @default(cuid())
+  auctionId           String    @unique
+  auction             Auction   @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  
+  buyerId             String
+  buyer               User      @relation("BuyerPayments", fields: [buyerId], references: [id])
+  
+  sellerId            String
+  seller              User      @relation("SellerPayments", fields: [sellerId], references: [id])
+  
+  // Amount and fee tracking
+  bidAmount           Decimal   @db.Decimal(10, 2)  // Original winning bid amount
+  platformFee         Decimal   @db.Decimal(10, 2)  // Fee deducted by platform
+  feePercentage       Decimal   @db.Decimal(5, 2)   // Fee percentage applied (e.g., 3.00 for 3%)
+  sellerNetAmount     Decimal   @db.Decimal(10, 2)  // Amount seller receives (bidAmount - platformFee)
+  
+  // Payment status and timeline
+  status              String    @default("pending")  // pending, paid, completed, overdue, disputed, refunded
+  paymentMethod       String    @default("HoodCoins") // Payment method (HoodCoins only for now)
+  
+  // Timestamps
+  createdAt           DateTime  @default(now())
+  dueAt               DateTime  // 7 days from auction end
+  paidAt              DateTime?
+  completedAt         DateTime?
+  updatedAt           DateTime  @updatedAt
+  
+  // Relations
+  invoices            PaymentInvoice[]
+  disputes            PaymentDispute[]
+  
+  @@index([buyerId])
+  @@index([sellerId])
+  @@index([status])
+  @@index([dueAt])
+}
+
+/**
+ * PaymentInvoice Model
+ * Represents an invoice sent to the buyer
+ * Tracks invoice number, due date, and payment deadline reminders
+ */
+model PaymentInvoice {
+  id              String    @id @default(cuid())
+  paymentId       String
+  payment         Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  
+  invoiceNumber   String    @unique  // Format: INV-YYYYMMDD-XXXXX
+  amount          Decimal   @db.Decimal(10, 2)  // Total amount due (bidAmount + any fees)
+  dueDate         DateTime
+  
+  // Invoice tracking
+  sentAt          DateTime?
+  reminderSentAt  DateTime?
+  finalNoticeSentAt DateTime?
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  @@index([paymentId])
+  @@index([invoiceNumber])
+}
+
+/**
+ * PaymentDispute Model
+ * Represents a dispute raised by buyer or seller
+ * Tracks dispute reason, status, and resolution
+ * 
+ * Dispute Window: 30 days from payment creation
+ * Resolution: Admin review and decision
+ */
+model PaymentDispute {
+  id              String    @id @default(cuid())
+  paymentId       String
+  payment         Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  
+  raisedById      String
+  raisedBy        User      @relation(fields: [raisedById], references: [id])
+  
+  // Dispute details
+  disputeType     String    // "item_not_received", "item_damaged", "item_not_as_described", "other"
+  reason          String    // Detailed explanation
+  
+  // Dispute status
+  status          String    @default("open")  // open, under_review, resolved, closed
+  resolution      String?   // Resolution decision: "refund", "reship", "partial_refund", "no_action"
+  resolutionNotes String?   // Admin notes on resolution
+  
+  // Timeline
+  createdAt       DateTime  @default(now())
+  resolvedAt      DateTime?
+  updatedAt       DateTime  @updatedAt
+  
+  @@index([paymentId])
+  @@index([raisedById])
+  @@index([status])
+}
+
+/**
+ * PlatformRevenue Model
+ * Tracks all platform fees collected
+ * Used for admin dashboard and revenue reporting
+ */
+model PlatformRevenue {
+  id              String    @id @default(cuid())
+  paymentId       String    @unique
+  
+  // Fee details
+  amount          Decimal   @db.Decimal(10, 2)  // Platform fee amount
+  feeType         String    // "tiered" (for tiered fee structure)
+  feePercentage   Decimal   @db.Decimal(5, 2)   // Percentage applied
+  
+  // Bid amount for reference
+  bidAmount       Decimal   @db.Decimal(10, 2)
+  
+  // Timeline
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  @@index([createdAt])
+}
+
+/**
+ * CommunityProject Model
+ * Represents community initiatives (volunteer, donate, help)
+ * Supports neighborhood engagement and social good
+ */
+model CommunityProject {
+  id              String    @id @default(cuid())
+  title           String
+  description     String?
+  category        String    // "volunteer", "donate", "help"
+  neighborhoodId  String
+  neighborhood    Neighborhood @relation(fields: [neighborhoodId], references: [id])
+  status          String    @default("active") // active, completed, archived
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
